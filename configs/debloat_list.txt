@@ -8,7 +8,14 @@ product/app/BugReport
 product/app/MiFeedback
 product/app/Joyose
 
-# Aplikasi Bawaan Berlebih (Bisa diinstall manual jika perlu)
+# Homescreen & Lockscreen Berat (App Vault & Wallpaper Carousel)
+product/priv-app/PersonalAssistant
+product/app/PersonalAssistant
+product/priv-app/MiWallpaperCarousel
+product/app/MiWallpaperCarousel
+system_ext/priv-app/MiWallpaperCarousel
+
+# Aplikasi Bawaan Berlebih
 product/app/MiBrowserGlobal
 product/priv-app/MiBrowserGlobal
 product/app/MiCoin
@@ -27,7 +34,6 @@ product/app/Maps
 product/app/YouTube
 product/app/Photos
 product/app/Videos
-product/app/Music2
 product/app/GoogleOne
 product/app/Duo
 product/app/Drive

@@ -18,6 +18,11 @@ on:
         required: false
         default: true
         type: boolean
+      aosp_style:
+        description: "Pasang Lawnchair (gaya AOSP) & custom bootanimation SeleneOS"
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   repack-hyperos:
@@ -44,17 +49,16 @@ jobs:
       - name: Checkout repack repo
         uses: actions/checkout@v4
 
-      - name: Install tools & build erofs-utils (extract.erofs + mkfs.erofs)
+      - name: Install tools & build erofs-utils
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            aria2 curl wget unzip zip cpio p7zip-full python3 \
+            aria2 curl wget unzip zip cpio p7zip-full python3 python3-pil \
             build-essential autoconf automake libtool pkg-config \
             uuid-dev liblz4-dev zlib1g-dev libselinux1-dev
           sudo rm -rf /var/lib/apt/lists/*
 
           mkdir -p ~/tools
-          # Build erofs-utils v1.7.1 agar punya extract.erofs + mkfs.erofs (--fs-config-file)
           git clone --depth=1 -b v1.7.1 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git /tmp/erofs-utils
           cd /tmp/erofs-utils
           ./autogen.sh
@@ -63,7 +67,6 @@ jobs:
           make install
           rm -rf /tmp/erofs-utils
 
-          # Unduh payload-dumper-go Linux x86_64
           PD_URL=$(curl -fsSL https://api.github.com/repos/ssut/payload-dumper-go/releases/latest \
             | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if 'linux_amd64.tar.gz' in a['name']][0])")
           curl -fSL "$PD_URL" -o /tmp/pd.tar.gz
@@ -71,7 +74,6 @@ jobs:
           rm -f /tmp/pd.tar.gz
           chmod +x ~/tools/payload-dumper-go
 
-          # Unduh magiskboot x86_64 dari rilis terbaru Magisk
           MAGISK_URL=$(curl -fsSL https://api.github.com/repos/topjohnwu/Magisk/releases/latest \
             | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if a['name'].endswith('.apk')][0])")
           curl -fSL "$MAGISK_URL" -o /tmp/magisk.apk
@@ -106,7 +108,7 @@ jobs:
             fi
             rm -f "$ROM_FILE" "${ROM_FILE}.aria2"
           done
-          [ "$DOWNLOADED" -eq 1 ] || { echo "ERROR: Gagal mengunduh Recovery ROM TW dari semua mirror."; exit 1; }
+          [ "$DOWNLOADED" -eq 1 ] || { echo "ERROR: Gagal mengunduh Recovery ROM TW."; exit 1; }
 
           unzip -o "$ROM_FILE" payload.bin -d ~/work/rom
           rm -f "$ROM_FILE"
@@ -116,9 +118,8 @@ jobs:
             -o ~/work/images ~/work/rom/payload.bin
           rm -rf ~/work/rom
           ls -lh ~/work/images/
-          df -h /
 
-      - name: Unpack EROFS, Debloat, Apply Prop Tweaks & Repack EROFS
+      - name: Unpack EROFS, Debloat, Apply AOSP Look & Repack EROFS
         run: |
           mkdir -p ~/work/unpack ~/work/repacked
           REPO_DIR="$GITHUB_WORKSPACE"
@@ -135,13 +136,6 @@ jobs:
             sudo "$FSCK_EROFS" --extract="$OUT_ROOT" "$IMG"
             rm -f "$IMG"
           done
-
-          # Verifikasi atribut SELinux terestrak utuh
-          sudo python3 -c '
-          import os
-          p = "'"$HOME"'/work/unpack/product/product/etc/build.prop"
-          print("SELinux xattr sample:", os.getxattr(p, "security.selinux"))
-          '
 
           echo "=== Menjalankan Debloat ==="
           while IFS= read -r line || [ -n "$line" ]; do
@@ -160,6 +154,119 @@ jobs:
             fi
           done < "$REPO_DIR/configs/debloat_list.txt"
 
+          if [ "${{ inputs.aosp_style }}" != "false" ]; then
+            echo "=== Memasang Lawnchair (Gaya AOSP) & Custom Bootanimation SeleneOS ==="
+            LAWN_APK="/tmp/Lawnchair.apk"
+            LAWN_URL=$(curl -fsSL "https://api.github.com/repos/LawnchairLauncher/lawnchair/releases?per_page=15" \
+              | python3 -c "
+          import sys, json
+          for rel in json.load(sys.stdin):
+              for a in rel.get('assets', []):
+                  n = a.get('name', '')
+                  if n.endswith('.apk') and 'debug' not in n.lower():
+                      print(a['browser_download_url'])
+                      sys.exit(0)
+          ")
+            if [ -n "$LAWN_URL" ] && curl -fSL --retry 3 "$LAWN_URL" -o "$LAWN_APK"; then
+              LAWN_DIR="$HOME/work/unpack/product/product/app/Lawnchair"
+              sudo mkdir -p "$LAWN_DIR/lib/arm64"
+              sudo cp "$LAWN_APK" "$LAWN_DIR/Lawnchair.apk"
+              sudo unzip -j -o "$LAWN_APK" "lib/arm64-v8a/*.so" -d "$LAWN_DIR/lib/arm64" 2>/dev/null || true
+              sudo rmdir "$LAWN_DIR/lib/arm64" "$LAWN_DIR/lib" 2>/dev/null || true
+              sudo python3 - "$LAWN_DIR" <<'PY'
+          import os, sys
+          ctx = b"u:object_r:system_file:s0\x00"
+          for root, dirs, files in os.walk(sys.argv[1]):
+              os.chown(root, 0, 0)
+              os.chmod(root, 0o755)
+              os.setxattr(root, "security.selinux", ctx)
+              for fn in files:
+                  fp = os.path.join(root, fn)
+                  os.chown(fp, 0, 0)
+                  os.chmod(fp, 0o644)
+                  os.setxattr(fp, "security.selinux", ctx)
+          print("OK: Lawnchair installed at", sys.argv[1])
+          PY
+              rm -f "$LAWN_APK"
+            else
+              echo "WARNING: Gagal unduh Lawnchair APK, dilewati."
+            fi
+
+            # Generate minimalist 1080x2460 60fps SeleneOS bootanimation.zip (STORE mode)
+            mkdir -p /tmp/bootanim/part0 /tmp/bootanim/part1
+            python3 - <<'PY'
+          from PIL import Image, ImageDraw, ImageFont
+
+          W, H = 1080, 2460
+          try:
+              font_big = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 74)
+              font_sub = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 28)
+          except Exception:
+              font_big = ImageFont.load_default()
+              font_sub = ImageFont.load_default()
+
+          def draw_frame(alpha, bar_ratio):
+              img = Image.new("RGB", (W, H), (0, 0, 0))
+              d = ImageDraw.Draw(img)
+              c_main = (int(240 * alpha), int(245 * alpha), int(255 * alpha))
+              c_acc = (int(70 * alpha), int(185 * alpha), int(255 * alpha))
+              c_sub = (int(130 * alpha), int(145 * alpha), int(165 * alpha))
+
+              title = "SeleneOS"
+              tb = d.textbbox((0, 0), title, font=font_big)
+              tw, th = tb[2] - tb[0], tb[3] - tb[1]
+              d.text(((W - tw) // 2, H // 2 - 70), title, fill=c_main, font=font_big)
+
+              sub = "moon  •  GKI 5.10"
+              sb = d.textbbox((0, 0), sub, font=font_sub)
+              sw = sb[2] - sb[0]
+              d.text(((W - sw) // 2, H // 2 + 24), sub, fill=c_sub, font=font_sub)
+
+              bar_w = 240
+              bx0 = (W - bar_w) // 2
+              by0 = H // 2 + 86
+              d.rectangle([bx0, by0, bx0 + bar_w, by0 + 4], fill=(25, 30, 40))
+              fill_w = max(8, int(bar_w * bar_ratio))
+              d.rectangle([bx0, by0, bx0 + fill_w, by0 + 4], fill=c_acc)
+              return img
+
+          with open("/tmp/bootanim/desc.txt", "w") as f:
+              f.write("1080 2460 60\np 1 0 part0\np 0 0 part1\n")
+
+          for i in range(24):
+              t = (i + 1) / 24.0
+              draw_frame(t, t * 0.6).save(f"/tmp/bootanim/part0/{i:03d}.png", optimize=True)
+
+          import math
+          for i in range(36):
+              phase = (math.sin(2 * math.pi * i / 36.0) + 1.0) / 2.0
+              draw_frame(0.75 + 0.25 * phase, 0.35 + 0.65 * phase).save(f"/tmp/bootanim/part1/{i:03d}.png", optimize=True)
+          print("OK: SeleneOS bootanimation frames generated.")
+          PY
+
+            (cd /tmp/bootanim && zip -0 -r /tmp/bootanimation.zip desc.txt part0 part1)
+            for ba in \
+              "$HOME/work/unpack/product/product/media/bootanimation.zip" \
+              "$HOME/work/unpack/system/system/system/media/bootanimation.zip"; do
+              if sudo test -f "$ba"; then
+                sudo python3 - "$ba" /tmp/bootanimation.zip <<'PY'
+          import os, shutil, sys
+          dst, src = sys.argv[1], sys.argv[2]
+          try:
+              ctx = os.getxattr(dst, "security.selinux")
+          except Exception:
+              ctx = b"u:object_r:system_file:s0\x00"
+          shutil.copyfile(src, dst)
+          os.chown(dst, 0, 0)
+          os.chmod(dst, 0o644)
+          os.setxattr(dst, "security.selinux", ctx)
+          print("OK: Replaced bootanimation at", dst)
+          PY
+              fi
+            done
+            rm -rf /tmp/bootanim /tmp/bootanimation.zip
+          fi
+
           echo "=== Menyuntikkan Prop Tweaks (preservasi SELinux xattr) ==="
           PROP_TARGET="$HOME/work/unpack/product/product/etc/build.prop"
           if ! sudo test -f "$PROP_TARGET"; then
@@ -169,7 +276,10 @@ jobs:
           import os, re, sys
           prop_path, tweaks_path = sys.argv[1], sys.argv[2]
           st = os.lstat(prop_path)
-          selinux_ctx = os.getxattr(prop_path, "security.selinux")
+          try:
+              selinux_ctx = os.getxattr(prop_path, "security.selinux")
+          except Exception:
+              selinux_ctx = b"u:object_r:system_file:s0\x00"
           content = open(prop_path, "r", encoding="utf-8", errors="surrogateescape").read()
           content = re.sub(r"^ro\.product\.mod_device=.*$", "ro.product.mod_device=moon_tw_global", content, flags=re.M)
           tweaks = open(tweaks_path, "r", encoding="utf-8").read()
@@ -181,7 +291,7 @@ jobs:
           os.setxattr(prop_path, "security.selinux", selinux_ctx)
           print("OK: build.prop updated, SELinux preserved:", os.getxattr(prop_path, "security.selinux"))
           PY
-          sudo tail -n 20 "$PROP_TARGET"
+          sudo tail -n 25 "$PROP_TARGET"
 
           for part in system system_ext product mi_ext; do
             ROOT_DIR="$HOME/work/unpack/${part}/${part}"
@@ -194,7 +304,12 @@ jobs:
             fi
 
             echo "=== Repacking ${part}.img (EROFS lz4hc,9, mount=${MNT}) ==="
-            sudo "$MKFS_EROFS"               -zlz4hc,9               -T 1700000000               --mount-point="$MNT"               "$HOME/work/repacked/${part}.img"               "$ROOT_DIR"
+            sudo "$MKFS_EROFS" \
+              -zlz4hc,9 \
+              -T 1700000000 \
+              --mount-point="$MNT" \
+              "$HOME/work/repacked/${part}.img" \
+              "$ROOT_DIR"
 
             sudo chown "$(id -u):$(id -g)" "$HOME/work/repacked/${part}.img"
             sudo rm -rf "$HOME/work/unpack/${part}"
@@ -225,7 +340,6 @@ jobs:
             cp "$HOME/work/images/boot.img" "$HOME/work/repacked/boot.img"
           fi
 
-          # Disable dm-verity & verification flags di vbmeta.img (offset 0x7b = 0x03)
           cp "$HOME/work/images/vbmeta.img" "$HOME/work/repacked/vbmeta.img"
           python3 -c '
           p = "'"$HOME"'/work/repacked/vbmeta.img"

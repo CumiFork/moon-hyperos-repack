@@ -1,18 +1,29 @@
-# SeleneOS / HyperOS Repack Tweaks (moon)
+# SeleneOS Branding
+ro.modversion=SeleneOS-1.0-moon
+ro.build.display.id=SeleneOS-HyperOS-TW-OS1.0.6.0
+ro.product.marketname=Redmi 13x (SeleneOS)
+
+# Flat Lightweight UI (Matikan Real-Time Gaussian Blur)
+ro.surface_flinger.supports_background_blur=0
+persist.sys.background_blur_status_default=false
+ro.launcher.blur.appLaunch=0
+ro.miui.has_blur=0
+
+# 90Hz Refresh Rate & Snappy AOSP-like Animations
 ro.surface_flinger.use_content_detection_for_refresh_rate=false
 ro.vendor.dfps.enable=false
 ro.vendor.smart_dfps.enable=false
+persist.sys.transition_animation_scale=0.5
+persist.sys.window_animation_scale=0.5
+persist.sys.animator_duration_scale=0.5
 persist.sys.miui_animator_sched.big_prime_cores=6-7
 persist.sys.miui_animator_sched.sched_threads=2
-persist.sys.background_blur_status_default=false
+debug.sf.latch_unsignaled=1
 
-# Low-overhead logging & faster boot/UI
+# Low-Overhead Logging & Network
 log.tag.stats_log=OFF
 persist.traced.enable=0
 profiler.force_disable_err_rpt=1
 profiler.force_disable_ulog=1
-debug.sf.latch_unsignaled=1
-
-# Network & Wi-Fi/4G+ responsiveness
 net.tcp.default_init_rwnd=60
 wifi.supplicant_scan_interval=180
