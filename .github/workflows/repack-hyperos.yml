@@ -122,14 +122,26 @@ jobs:
         run: |
           mkdir -p ~/work/unpack ~/work/repacked
           REPO_DIR="$GITHUB_WORKSPACE"
+          FSCK_EROFS="$HOME/tools/erofs/bin/fsck.erofs"
+          MKFS_EROFS="$HOME/tools/erofs/bin/mkfs.erofs"
 
           for part in system system_ext product mi_ext; do
             IMG="$HOME/work/images/${part}.img"
             [ -f "$IMG" ] || continue
+            OUT_ROOT="$HOME/work/unpack/${part}/${part}"
+            mkdir -p "$HOME/work/unpack/${part}"
+            sudo rm -rf "$OUT_ROOT"
             echo "=== Unpacking ${part}.img ==="
-            extract.erofs -i "$IMG" -x -o "$HOME/work/unpack/${part}"
+            sudo "$FSCK_EROFS" --extract="$OUT_ROOT" "$IMG"
             rm -f "$IMG"
           done
+
+          # Verifikasi atribut SELinux terestrak utuh
+          sudo python3 -c '
+          import os
+          p = "'"$HOME"'/work/unpack/product/product/etc/build.prop"
+          print("SELinux xattr sample:", os.getxattr(p, "security.selinux"))
+          '
 
           echo "=== Menjalankan Debloat ==="
           while IFS= read -r line || [ -n "$line" ]; do
@@ -142,26 +154,38 @@ jobs:
             part="${entry%%/*}"
             rel="${entry#*/}"
             target="$HOME/work/unpack/${part}/${part}/${rel}"
-            if [ -e "$target" ]; then
-              rm -rf "$target"
+            if sudo test -e "$target"; then
+              sudo rm -rf "$target"
               echo "  [removed] $entry"
             fi
           done < "$REPO_DIR/configs/debloat_list.txt"
 
-          echo "=== Menyuntikkan Prop Tweaks ==="
+          echo "=== Menyuntikkan Prop Tweaks (preservasi SELinux xattr) ==="
           PROP_TARGET="$HOME/work/unpack/product/product/etc/build.prop"
-          if [ ! -f "$PROP_TARGET" ]; then
+          if ! sudo test -f "$PROP_TARGET"; then
             PROP_TARGET="$HOME/work/unpack/system/system/system/build.prop"
           fi
-          echo "" >> "$PROP_TARGET"
-          cat "$REPO_DIR/configs/tweaks.prop" >> "$PROP_TARGET"
-          sed -i 's/^ro.product.mod_device=.*/ro.product.mod_device=moon_tw_global/' "$PROP_TARGET" || true
-          tail -n 20 "$PROP_TARGET"
+          sudo python3 - "$PROP_TARGET" "$REPO_DIR/configs/tweaks.prop" <<'PY'
+          import os, re, sys
+          prop_path, tweaks_path = sys.argv[1], sys.argv[2]
+          st = os.lstat(prop_path)
+          selinux_ctx = os.getxattr(prop_path, "security.selinux")
+          content = open(prop_path, "r", encoding="utf-8", errors="surrogateescape").read()
+          content = re.sub(r"^ro\.product\.mod_device=.*$", "ro.product.mod_device=moon_tw_global", content, flags=re.M)
+          tweaks = open(tweaks_path, "r", encoding="utf-8").read()
+          new_content = content.rstrip("\n") + "\n\n" + tweaks + "\n"
+          with open(prop_path, "w", encoding="utf-8", errors="surrogateescape") as f:
+              f.write(new_content)
+          os.chown(prop_path, st.st_uid, st.st_gid)
+          os.chmod(prop_path, st.st_mode & 0o7777)
+          os.setxattr(prop_path, "security.selinux", selinux_ctx)
+          print("OK: build.prop updated, SELinux preserved:", os.getxattr(prop_path, "security.selinux"))
+          PY
+          sudo tail -n 20 "$PROP_TARGET"
 
           for part in system system_ext product mi_ext; do
             ROOT_DIR="$HOME/work/unpack/${part}/${part}"
-            CFG_DIR="$HOME/work/unpack/${part}/config"
-            [ -d "$ROOT_DIR" ] || continue
+            sudo test -d "$ROOT_DIR" || continue
 
             if [ "$part" = "system" ]; then
               MNT="/"
@@ -170,16 +194,10 @@ jobs:
             fi
 
             echo "=== Repacking ${part}.img (EROFS lz4hc,9, mount=${MNT}) ==="
-            mkfs.erofs \
-              -zlz4hc,9 \
-              -T 1700000000 \
-              --mount-point="$MNT" \
-              --fs-config-file="${CFG_DIR}/${part}_fs_config" \
-              --file-contexts="${CFG_DIR}/${part}_file_contexts" \
-              "$HOME/work/repacked/${part}.img" \
-              "$ROOT_DIR"
+            sudo "$MKFS_EROFS"               -zlz4hc,9               -T 1700000000               --mount-point="$MNT"               "$HOME/work/repacked/${part}.img"               "$ROOT_DIR"
 
-            rm -rf "$HOME/work/unpack/${part}"
+            sudo chown "$(id -u):$(id -g)" "$HOME/work/repacked/${part}.img"
+            sudo rm -rf "$HOME/work/unpack/${part}"
             ls -lh "$HOME/work/repacked/${part}.img"
           done
           df -h /
