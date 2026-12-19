@@ -1,0 +1,52 @@
+#!/sbin/sh
+OUTFD=/proc/self/fd/$2
+ZIPFILE="$3"
+
+ui_print() { echo "ui_print $1" > "$OUTFD"; echo "ui_print" > "$OUTFD"; }
+abort() { ui_print "! ERROR: $1"; exit 1; }
+
+ui_print "=========================================="
+ui_print "  HyperOS Repack (moon) + Selene-Kernel   "
+ui_print "=========================================="
+
+SLOT=$(getprop ro.boot.slot_suffix)
+[ -z "$SLOT" ] && SLOT="_a"
+ui_print "- Active slot: $SLOT"
+
+TMP=/tmp/hyperos_repack
+rm -rf "$TMP" && mkdir -p "$TMP"
+cd "$TMP"
+
+ui_print "- Mengekstrak paket ROM..."
+unzip -o "$ZIPFILE" "images/*" -d "$TMP" >/dev/null || abort "Gagal ekstrak images/"
+
+# Flash boot & vbmeta pada slot aktif
+if [ -f "$TMP/images/boot.img" ]; then
+  ui_print "- Flashing boot${SLOT} (Selene-Kernel + KSUN)..."
+  dd if="$TMP/images/boot.img" of="/dev/block/by-name/boot${SLOT}" bs=4M || abort "Gagal flash boot${SLOT}"
+fi
+
+if [ -f "$TMP/images/vbmeta.img" ]; then
+  ui_print "- Flashing vbmeta${SLOT} (verity disabled)..."
+  dd if="$TMP/images/vbmeta.img" of="/dev/block/by-name/vbmeta${SLOT}" bs=4k || abort "Gagal flash vbmeta${SLOT}"
+fi
+
+# Flash logical partitions (system, system_ext, product, mi_ext)
+for part in system system_ext product mi_ext; do
+  IMG="$TMP/images/${part}.img"
+  [ -f "$IMG" ] || continue
+  TARGET="/dev/block/mapper/${part}${SLOT}"
+  SIZE=$(stat -c %s "$IMG")
+
+  ui_print "- Resize & flash ${part}${SLOT} (${SIZE} bytes)..."
+  lptools unmap "${part}${SLOT}" 2>/dev/null || true
+  lptools resize "${part}${SLOT}" "$SIZE" 2>/dev/null || true
+  lptools map "${part}${SLOT}" 2>/dev/null || true
+
+  [ -b "$TARGET" ] || abort "Block device $TARGET tidak ditemukan!"
+  dd if="$IMG" of="$TARGET" bs=4M || abort "Gagal menulis $TARGET"
+done
+
+rm -rf "$TMP"
+ui_print "- Selesai! Wipe Data / Format Data jika pindah region ROM."
+exit 0

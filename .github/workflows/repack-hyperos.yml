@@ -1,0 +1,239 @@
+name: Build SeleneOS HyperOS Repack (moon - TW)
+
+on:
+  workflow_dispatch:
+    inputs:
+      rom_url:
+        description: "URL Recovery ROM Taiwan (kosongkan untuk default OS1.0.6.0.UNTTWXM)"
+        required: false
+        default: ""
+        type: string
+      remove_joyose:
+        description: "Hapus Joyose (buka limit thermal/60fps saat gaming)"
+        required: false
+        default: true
+        type: boolean
+      inject_selene_kernel:
+        description: "Suntikkan Selene-Kernel terbaru dari CumiFork/moon-gki-5.10.209"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  repack-hyperos:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo systemctl stop docker docker.socket 2>/dev/null || true
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /usr/share/swift \
+            /opt/hostedtoolcache \
+            /usr/local/.ghcup \
+            /opt/microsoft \
+            /opt/az \
+            /var/lib/docker \
+            /var/lib/containerd
+          sudo apt-get clean
+          df -h
+
+      - name: Checkout repack repo
+        uses: actions/checkout@v4
+
+      - name: Install tools & build erofs-utils (extract.erofs + mkfs.erofs)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 curl wget unzip zip cpio p7zip-full python3 \
+            build-essential autoconf automake libtool pkg-config \
+            uuid-dev liblz4-dev zlib1g-dev libselinux1-dev
+          sudo rm -rf /var/lib/apt/lists/*
+
+          mkdir -p ~/tools
+          # Build erofs-utils v1.7.1 agar punya extract.erofs + mkfs.erofs (--fs-config-file)
+          git clone --depth=1 -b v1.7.1 https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git /tmp/erofs-utils
+          cd /tmp/erofs-utils
+          ./autogen.sh
+          ./configure --prefix="$HOME/tools/erofs" --enable-lz4 --without-libzstd
+          make -j"$(nproc)"
+          make install
+          rm -rf /tmp/erofs-utils
+
+          # Unduh payload-dumper-go Linux x86_64
+          PD_URL=$(curl -fsSL https://api.github.com/repos/ssut/payload-dumper-go/releases/latest \
+            | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if 'linux_amd64.tar.gz' in a['name']][0])")
+          curl -fSL "$PD_URL" -o /tmp/pd.tar.gz
+          tar -xzf /tmp/pd.tar.gz -C ~/tools
+          rm -f /tmp/pd.tar.gz
+          chmod +x ~/tools/payload-dumper-go
+
+          # Unduh magiskboot x86_64 dari rilis terbaru Magisk
+          MAGISK_URL=$(curl -fsSL https://api.github.com/repos/topjohnwu/Magisk/releases/latest \
+            | python3 -c "import sys,json; assets=json.load(sys.stdin)['assets']; print([a['browser_download_url'] for a in assets if a['name'].endswith('.apk')][0])")
+          curl -fSL "$MAGISK_URL" -o /tmp/magisk.apk
+          unzip -p /tmp/magisk.apk lib/x86_64/libmagiskboot.so > ~/tools/magiskboot
+          chmod +x ~/tools/magiskboot
+          rm -f /tmp/magisk.apk
+
+          echo "$HOME/tools:$HOME/tools/erofs/bin" >> "$GITHUB_PATH"
+
+      - name: Download Taiwan Recovery ROM (OS1.0.6.0.UNTTWXM) & extract partitions
+        run: |
+          mkdir -p ~/work/rom ~/work/images
+          cd ~/work/rom
+
+          ROM_FILE="miui_MOONTWGlobal_OS1.0.6.0.UNTTWXM_e095374500_14.0.zip"
+          URLS=()
+          if [ -n "${{ inputs.rom_url }}" ]; then
+            URLS+=("${{ inputs.rom_url }}")
+          fi
+          URLS+=(
+            "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS1.0.6.0.UNTTWXM/${ROM_FILE}"
+            "https://bn.d.miui.com/OS1.0.6.0.UNTTWXM/${ROM_FILE}"
+            "https://bigota.d.miui.com/OS1.0.6.0.UNTTWXM/${ROM_FILE}"
+          )
+
+          DOWNLOADED=0
+          for u in "${URLS[@]}"; do
+            echo "Mencoba unduh: $u"
+            if aria2c -x 16 -s 16 -k 1M --file-allocation=none --max-tries=3 --retry-wait=5 -o "$ROM_FILE" "$u"; then
+              DOWNLOADED=1
+              break
+            fi
+            rm -f "$ROM_FILE" "${ROM_FILE}.aria2"
+          done
+          [ "$DOWNLOADED" -eq 1 ] || { echo "ERROR: Gagal mengunduh Recovery ROM TW dari semua mirror."; exit 1; }
+
+          unzip -o "$ROM_FILE" payload.bin -d ~/work/rom
+          rm -f "$ROM_FILE"
+
+          payload-dumper-go -c "$(nproc)" \
+            -p "boot,vbmeta,system,system_ext,product,mi_ext" \
+            -o ~/work/images ~/work/rom/payload.bin
+          rm -rf ~/work/rom
+          ls -lh ~/work/images/
+          df -h /
+
+      - name: Unpack EROFS, Debloat, Apply Prop Tweaks & Repack EROFS
+        run: |
+          mkdir -p ~/work/unpack ~/work/repacked
+          REPO_DIR="$GITHUB_WORKSPACE"
+
+          for part in system system_ext product mi_ext; do
+            IMG="$HOME/work/images/${part}.img"
+            [ -f "$IMG" ] || continue
+            echo "=== Unpacking ${part}.img ==="
+            extract.erofs -i "$IMG" -x -o "$HOME/work/unpack/${part}"
+            rm -f "$IMG"
+          done
+
+          echo "=== Menjalankan Debloat ==="
+          while IFS= read -r line || [ -n "$line" ]; do
+            entry=$(echo "$line" | sed 's/#.*//' | xargs)
+            [ -z "$entry" ] && continue
+            if [ "$entry" = "product/app/Joyose" ] && [ "${{ inputs.remove_joyose }}" != "true" ]; then
+              echo "  [skip] Joyose dipertahankan (remove_joyose=false)"
+              continue
+            fi
+            part="${entry%%/*}"
+            rel="${entry#*/}"
+            target="$HOME/work/unpack/${part}/${part}/${rel}"
+            if [ -e "$target" ]; then
+              rm -rf "$target"
+              echo "  [removed] $entry"
+            fi
+          done < "$REPO_DIR/configs/debloat_list.txt"
+
+          echo "=== Menyuntikkan Prop Tweaks ==="
+          PROP_TARGET="$HOME/work/unpack/product/product/etc/build.prop"
+          if [ ! -f "$PROP_TARGET" ]; then
+            PROP_TARGET="$HOME/work/unpack/system/system/system/build.prop"
+          fi
+          echo "" >> "$PROP_TARGET"
+          cat "$REPO_DIR/configs/tweaks.prop" >> "$PROP_TARGET"
+          sed -i 's/^ro.product.mod_device=.*/ro.product.mod_device=moon_tw_global/' "$PROP_TARGET" || true
+          tail -n 20 "$PROP_TARGET"
+
+          for part in system system_ext product mi_ext; do
+            ROOT_DIR="$HOME/work/unpack/${part}/${part}"
+            CFG_DIR="$HOME/work/unpack/${part}/config"
+            [ -d "$ROOT_DIR" ] || continue
+
+            if [ "$part" = "system" ]; then
+              MNT="/"
+            else
+              MNT="/${part}"
+            fi
+
+            echo "=== Repacking ${part}.img (EROFS lz4hc,9, mount=${MNT}) ==="
+            mkfs.erofs \
+              -zlz4hc,9 \
+              -T 1700000000 \
+              --mount-point="$MNT" \
+              --fs-config-file="${CFG_DIR}/${part}_fs_config" \
+              --file-contexts="${CFG_DIR}/${part}_file_contexts" \
+              "$HOME/work/repacked/${part}.img" \
+              "$ROOT_DIR"
+
+            rm -rf "$HOME/work/unpack/${part}"
+            ls -lh "$HOME/work/repacked/${part}.img"
+          done
+          df -h /
+
+      - name: Inject Selene-Kernel & Patch vbmeta (disable dm-verity)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ~/work/boot
+          cd ~/work/boot
+
+          if [ "${{ inputs.inject_selene_kernel }}" = "true" ]; then
+            echo "=== Mengambil Selene-Kernel terbaru dari CumiFork/moon-gki-5.10.209 ==="
+            KRUN_ID=$(gh run list -R CumiFork/moon-gki-5.10.209 -w build.yml -s success -L 1 --json databaseId -q '.[0].databaseId')
+            [ -n "$KRUN_ID" ] || { echo "ERROR: Tidak ada build kernel sukses di CumiFork/moon-gki-5.10.209"; exit 1; }
+            gh run download "$KRUN_ID" -R CumiFork/moon-gki-5.10.209 -n Moon-5.10.209-KSUN-B10-Perf-AK3 -D ~/work/kernel_art
+            unzip -o ~/work/kernel_art/Moon-5.10.209-KSUN-B10-Perf-AK3.zip Image -d ~/work/boot
+
+            cp "$HOME/work/images/boot.img" ~/work/boot/boot.img
+            magiskboot unpack boot.img
+            cp -f ~/work/boot/Image ~/work/boot/kernel
+            magiskboot repack boot.img "$HOME/work/repacked/boot.img"
+            echo "OK: Selene-Kernel (run $KRUN_ID) berhasil disuntikkan ke boot.img"
+          else
+            cp "$HOME/work/images/boot.img" "$HOME/work/repacked/boot.img"
+          fi
+
+          # Disable dm-verity & verification flags di vbmeta.img (offset 0x7b = 0x03)
+          cp "$HOME/work/images/vbmeta.img" "$HOME/work/repacked/vbmeta.img"
+          python3 -c '
+          p = "'"$HOME"'/work/repacked/vbmeta.img"
+          with open(p, "r+b") as f:
+              magic = f.read(4)
+              assert magic == b"AVB0", f"Invalid vbmeta magic: {magic}"
+              f.seek(0x7b)
+              f.write(b"\x03")
+          print("OK: vbmeta.img patched (flags=0x03, dm-verity disabled)")
+          '
+
+      - name: Package Flashable Zip for OrangeFox
+        run: |
+          mkdir -p ~/work/zip_stage/images ~/out_rom
+          cp -r "$GITHUB_WORKSPACE/META-INF" ~/work/zip_stage/
+          mv ~/work/repacked/*.img ~/work/zip_stage/images/
+
+          cd ~/work/zip_stage
+          OUT_ZIP="$HOME/out_rom/SeleneOS-HyperOS-TW-OS1.0.6.0-moon.zip"
+          zip -r0 "$OUT_ZIP" META-INF images
+          ls -lh "$OUT_ZIP"
+          sha256sum "$OUT_ZIP" > "${OUT_ZIP}.sha256"
+
+      - name: Upload Repacked ROM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SeleneOS-HyperOS-TW-OS1.0.6.0-moon
+          path: ~/out_rom/*
+          retention-days: 7

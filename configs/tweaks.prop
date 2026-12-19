@@ -1,0 +1,18 @@
+# SeleneOS / HyperOS Repack Tweaks (moon)
+ro.surface_flinger.use_content_detection_for_refresh_rate=false
+ro.vendor.dfps.enable=false
+ro.vendor.smart_dfps.enable=false
+persist.sys.miui_animator_sched.big_prime_cores=6-7
+persist.sys.miui_animator_sched.sched_threads=2
+persist.sys.background_blur_status_default=false
+
+# Low-overhead logging & faster boot/UI
+log.tag.stats_log=OFF
+persist.traced.enable=0
+profiler.force_disable_err_rpt=1
+profiler.force_disable_ulog=1
+debug.sf.latch_unsignaled=1
+
+# Network & Wi-Fi/4G+ responsiveness
+net.tcp.default_init_rwnd=60
+wifi.supplicant_scan_interval=180

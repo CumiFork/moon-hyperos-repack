@@ -1,0 +1,38 @@
+# Telemetry & Iklan Sistem Xiaomi
+product/app/MSA
+product/app/AnalyticsCore
+product/priv-app/YellowPage
+system_ext/priv-app/MiuiDaemon
+product/app/CatchLog
+product/app/BugReport
+product/app/MiFeedback
+product/app/Joyose
+
+# Aplikasi Bawaan Berlebih (Bisa diinstall manual jika perlu)
+product/app/MiBrowserGlobal
+product/priv-app/MiBrowserGlobal
+product/app/MiCoin
+product/app/PaymentService
+product/app/MiuiVideoGlobal
+product/app/Music2
+product/app/Health
+product/app/GameCenterGlobal
+product/priv-app/GameCenterGlobal
+product/app/XiaomiAccountBackup
+
+# Bloatware Google Non-Inti (Play Store & GMS inti tetap aman)
+product/app/Chrome
+product/app/Gmail2
+product/app/Maps
+product/app/YouTube
+product/app/Photos
+product/app/Videos
+product/app/Music2
+product/app/GoogleOne
+product/app/Duo
+product/app/Drive
+product/app/CalendarGoogle
+product/app/GoogleAssistant
+product/priv-app/Velvet
+product/priv-app/AndroidAutoStub
+product/priv-app/Wellbeing
