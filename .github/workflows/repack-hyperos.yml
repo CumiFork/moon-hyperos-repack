@@ -16,7 +16,7 @@ on:
       inject_selene_kernel:
         description: "Suntikkan Selene-Kernel terbaru dari CumiFork/moon-gki-5.10.209"
         required: false
-        default: true
+        default: false
         type: boolean
       aosp_style:
         description: "Pasang Lawnchair (gaya AOSP) & custom bootanimation SeleneOS"
